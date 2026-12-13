@@ -227,6 +227,10 @@ CELERY_TASK_EAGER_PROPAGATES = False
 # Shared secret for POST /api/v1/cron/<job>/, used when an external scheduler replaces beat.
 # The endpoint is disabled while this is empty.
 CRON_SECRET = config("CRON_SECRET", default="")
+
+# Shared public demo account. It cannot change its password or profile.
+DEMO_USERNAME = config("DEMO_USERNAME", default="")
+
 CELERY_BEAT_SCHEDULE = {
     "scan-low-stock-hourly": {
         "task": "apps.notifications.tasks.scan_low_stock",

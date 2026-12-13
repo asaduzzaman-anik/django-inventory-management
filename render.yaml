@@ -1,5 +1,5 @@
 # Render Blueprint: the Django API and the React frontend, both on the free plan.
-# Deploy: Render dashboard → New → Blueprint → pick this repository. See docs/DEPLOY-FREE.md.
+# Deploy: Render dashboard → New → Blueprint → pick this repository. See the Deployment section of README.md.
 # Values marked sync: false are asked for once, when the Blueprint is created.
 
 services:
@@ -58,6 +58,11 @@ services:
         sync: false
       - key: DJANGO_SUPERUSER_PASSWORD
         sync: false
+      # Public demo: sample data plus a shared read-only login. Leave the password unset to turn it off.
+      - key: DEMO_USERNAME
+        value: demo
+      - key: DEMO_PASSWORD
+        sync: false
 
   - type: web
     name: inventory-web
@@ -80,4 +85,9 @@ services:
     envVars:
       # The API's URL plus /api/v1, e.g. https://inventory-api.onrender.com/api/v1
       - key: VITE_API_URL
+        sync: false
+      # Shows a "Try the demo" button on the sign-in page. Must match the API's demo login.
+      - key: VITE_DEMO_USERNAME
+        value: demo
+      - key: VITE_DEMO_PASSWORD
         sync: false
