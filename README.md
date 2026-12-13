@@ -185,6 +185,13 @@ docker compose up --build
 
 The committed `.env.docker` uses obvious local passwords for Compose only. Point the Vite app at `http://127.0.0.1:8000/api/v1` while Compose publishes port `8000`. MySQL is published on host port `3307`.
 
+## Deployment
+
+There are two guides:
+
+- [docs/DEPLOY-FREE.md](docs/DEPLOY-FREE.md): free hosting with no payment card, on Render, Aiven MySQL and Cloudinary (`render.yaml`). Scheduled jobs run from GitHub Actions.
+- [docs/DEPLOY-VM.md](docs/DEPLOY-VM.md): the full stack, Celery included, on one VM such as Oracle Cloud's free tier (`docker-compose.prod.yml` with Caddy for HTTPS).
+
 ## Production layout
 
 Use `DJANGO_SETTINGS_MODULE=config.settings.prod`. Production refuses empty `SECRET_KEY`, database credentials, or `ALLOWED_HOSTS`, requires `JWT_SIGNING_KEY`, and forces `DEBUG=False` with SSL and HSTS flags.

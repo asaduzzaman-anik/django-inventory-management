@@ -2,7 +2,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.core.cache import cache
-from django.db.models import DecimalField, ExpressionWrapper, F, Sum, prefetch_related_objects
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum, prefetch_related_objects
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
@@ -76,6 +76,42 @@ PERFORMANCE_COLUMNS = [
 
 REPORTS = {}
 
+# on_hand (3 dp) * cost_price (2 dp), summed exactly in SQL.
+STOCK_VALUE = ExpressionWrapper(
+    F("on_hand") * F("product__cost_price"),
+    output_field=DecimalField(max_digits=24, decimal_places=5),
+)
+
+
+class MappedRows:
+    """A queryset whose rows are formatted only when read.
+
+    DRF's paginator calls count() and slices, so a page costs one COUNT and one
+    LIMIT/OFFSET query instead of loading every row into Python.
+    """
+
+    def __init__(self, queryset, mapper):
+        self.queryset = queryset
+        self.mapper = mapper
+
+    @property
+    def ordered(self):
+        return self.queryset.ordered
+
+    def count(self):
+        return self.queryset.count()
+
+    def __len__(self):
+        return self.count()
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self.mapper(row) for row in self.queryset[index]]
+        return self.mapper(self.queryset[index])
+
+    def __iter__(self):
+        return (self.mapper(row) for row in self.queryset.iterator(chunk_size=2000))
+
 
 def invalidate_dashboard_cache():
     if cache.get(DASHBOARD_VERSION_KEY) is None:
@@ -131,12 +167,12 @@ def _build_dashboard(user):
 
 
 def inventory_rows(user, params):
-    return [_stock_row(stock) for stock in _filter_stock(_scoped_stock(user), params)]
+    return MappedRows(_filter_stock(_scoped_stock(user), params), _stock_row)
 
 
 def low_stock_rows(user, params):
     stock = _scoped_stock(user).filter(status__in=["LOW", "OUT"])
-    return [_stock_row(row) for row in _filter_stock(stock, params)]
+    return MappedRows(_filter_stock(stock, params), _stock_row)
 
 
 def movement_rows(user, params):
@@ -145,9 +181,9 @@ def movement_rows(user, params):
         user,
         start,
         end,
-        warehouse=params.get("warehouse"),
-        product=params.get("product"),
-        category=params.get("category"),
+        warehouse=_id_param(params, "warehouse"),
+        product=_id_param(params, "product"),
+        category=_id_param(params, "category"),
         transaction_type=params.get("transaction_type") or params.get("type"),
     )
 
@@ -162,18 +198,19 @@ def movement_rows_between(user, start, end, warehouse=None, product=None, catego
         queryset = queryset.filter(product__category_id=category)
     if transaction_type:
         queryset = queryset.filter(transaction_type=transaction_type)
-    return [
-        {
-            "created_at": stamp(row.created_at),
-            "transaction_type": row.transaction_type,
-            "sku": row.product.sku,
-            "warehouse_code": row.warehouse.code,
-            "quantity_change": qty(row.quantity_change),
-            "balance_after": qty(row.balance_after),
-            "reference_code": row.reference_code,
-        }
-        for row in queryset.select_related("product", "warehouse")
-    ]
+    return MappedRows(queryset, _movement_row)
+
+
+def _movement_row(row):
+    return {
+        "created_at": stamp(row.created_at),
+        "transaction_type": row.transaction_type,
+        "sku": row.product.sku,
+        "warehouse_code": row.warehouse.code,
+        "quantity_change": qty(row.quantity_change),
+        "balance_after": qty(row.balance_after),
+        "reference_code": row.reference_code,
+    }
 
 
 def purchase_rows(user, params):
@@ -190,26 +227,27 @@ def purchase_rows(user, params):
         receipt__received_at__gte=start,
         receipt__received_at__lte=end,
     )
-    if params.get("warehouse"):
-        queryset = queryset.filter(receipt__purchase_order__warehouse_id=params["warehouse"])
-    if params.get("supplier"):
-        queryset = queryset.filter(receipt__purchase_order__supplier_id=params["supplier"])
-    rows = []
-    for item in queryset.order_by("-receipt__received_at"):
-        rows.append(
-            {
-                "received_at": stamp(item.receipt.received_at),
-                "number": item.receipt.number,
-                "purchase_order": item.receipt.purchase_order.number,
-                "supplier": item.receipt.purchase_order.supplier.code,
-                "warehouse_code": item.receipt.purchase_order.warehouse.code,
-                "sku": item.product.sku,
-                "quantity": qty(item.quantity),
-                "unit_cost": money(item.purchase_order_item.unit_cost),
-                "line_total": money(item.quantity * item.purchase_order_item.unit_cost),
-            }
-        )
-    return rows
+    warehouse = _id_param(params, "warehouse")
+    if warehouse:
+        queryset = queryset.filter(receipt__purchase_order__warehouse_id=warehouse)
+    supplier = _id_param(params, "supplier")
+    if supplier:
+        queryset = queryset.filter(receipt__purchase_order__supplier_id=supplier)
+    return MappedRows(queryset.order_by("-receipt__received_at", "-pk"), _purchase_row)
+
+
+def _purchase_row(item):
+    return {
+        "received_at": stamp(item.receipt.received_at),
+        "number": item.receipt.number,
+        "purchase_order": item.receipt.purchase_order.number,
+        "supplier": item.receipt.purchase_order.supplier.code,
+        "warehouse_code": item.receipt.purchase_order.warehouse.code,
+        "sku": item.product.sku,
+        "quantity": qty(item.quantity),
+        "unit_cost": money(item.purchase_order_item.unit_cost),
+        "line_total": money(item.quantity * item.purchase_order_item.unit_cost),
+    }
 
 
 def sales_rows(user, params):
@@ -218,74 +256,73 @@ def sales_rows(user, params):
         sales_order__completed_at__gte=start,
         sales_order__completed_at__lte=end,
     )
-    if params.get("warehouse"):
-        queryset = queryset.filter(sales_order__warehouse_id=params["warehouse"])
-    if params.get("product"):
-        queryset = queryset.filter(product_id=params["product"])
-    return [_sales_row(item) for item in queryset.order_by("-sales_order__completed_at")]
+    warehouse = _id_param(params, "warehouse")
+    if warehouse:
+        queryset = queryset.filter(sales_order__warehouse_id=warehouse)
+    product = _id_param(params, "product")
+    if product:
+        queryset = queryset.filter(product_id=product)
+    return MappedRows(queryset.order_by("-sales_order__completed_at", "-pk"), _sales_row)
 
 
 def warehouse_rows(user, params):
     stock = _scoped_stock(user)
-    if params.get("warehouse"):
-        stock = stock.filter(warehouse_id=params["warehouse"])
-    grouped = {}
-    for row in stock:
-        bucket = grouped.setdefault(
-            row.warehouse_id,
-            {
-                "code": row.warehouse.code,
-                "name": row.warehouse.name,
-                "on_hand": Decimal("0"),
-                "inventory_value": Decimal("0"),
-                "low_stock": 0,
-                "out_of_stock": 0,
-            },
+    warehouse = _id_param(params, "warehouse")
+    if warehouse:
+        stock = stock.filter(warehouse_id=warehouse)
+    grouped = (
+        stock.order_by()
+        .values("warehouse__code", "warehouse__name")
+        .annotate(
+            total_on_hand=Sum("on_hand"),
+            total_value=Sum(STOCK_VALUE),
+            low_count=Count("pk", filter=Q(status="LOW")),
+            out_count=Count("pk", filter=Q(status="OUT")),
         )
-        bucket["on_hand"] += row.on_hand
-        bucket["inventory_value"] += row.on_hand * row.product.cost_price
-        if row.status == "LOW":
-            bucket["low_stock"] += 1
-        elif row.status == "OUT":
-            bucket["out_of_stock"] += 1
-    rows = []
-    for bucket in grouped.values():
-        rows.append(
-            {
-                "code": bucket["code"],
-                "name": bucket["name"],
-                "on_hand": qty(bucket["on_hand"]),
-                "inventory_value": money(bucket["inventory_value"]),
-                "low_stock": bucket["low_stock"],
-                "out_of_stock": bucket["out_of_stock"],
-            }
-        )
-    return sorted(rows, key=lambda row: row["code"])
+        .order_by("warehouse__code")
+    )
+    return MappedRows(grouped, _warehouse_row)
+
+
+def _warehouse_row(row):
+    return {
+        "code": row["warehouse__code"],
+        "name": row["warehouse__name"],
+        "on_hand": qty(row["total_on_hand"]),
+        "inventory_value": money(row["total_value"]),
+        "low_stock": row["low_count"],
+        "out_of_stock": row["out_count"],
+    }
 
 
 def performance_rows(user, params):
     queryset = _completed_lines(user)
-    if params.get("product"):
-        queryset = queryset.filter(product_id=params["product"])
-    if params.get("category"):
-        queryset = queryset.filter(product__category_id=params["category"])
-    totals = {}
-    for item in queryset:
-        bucket = totals.setdefault(
-            item.product_id,
-            {"sku": item.product.sku, "product_name": item.product.name, "quantity_sold": Decimal("0"), "revenue": Decimal("0")},
-        )
-        bucket["quantity_sold"] += item.quantity
-        bucket["revenue"] += item.line_total
-    return [
-        {
-            "sku": bucket["sku"],
-            "product_name": bucket["product_name"],
-            "quantity_sold": qty(bucket["quantity_sold"]),
-            "revenue": money(bucket["revenue"]),
-        }
-        for bucket in sorted(totals.values(), key=lambda row: row["sku"])
-    ]
+    product = _id_param(params, "product")
+    if product:
+        queryset = queryset.filter(product_id=product)
+    category = _id_param(params, "category")
+    if category:
+        queryset = queryset.filter(product__category_id=category)
+    # Optional date range; without one, all completed sales count, as before.
+    if params.get("created_after") or params.get("created_before"):
+        start, end = _require_range(params)
+        queryset = queryset.filter(sales_order__completed_at__gte=start, sales_order__completed_at__lte=end)
+    grouped = (
+        queryset.order_by()
+        .values("product__sku", "product__name")
+        .annotate(total_quantity=Sum("quantity"), total_revenue=Sum("line_total"))
+        .order_by("product__sku")
+    )
+    return MappedRows(grouped, _performance_row)
+
+
+def _performance_row(row):
+    return {
+        "sku": row["product__sku"],
+        "product_name": row["product__name"],
+        "quantity_sold": qty(row["total_quantity"]),
+        "revenue": money(row["total_revenue"]),
+    }
 
 
 REPORTS.update(
@@ -315,19 +352,22 @@ def _warehouses(user):
 
 def _movements(user):
     return (
-        InventoryTransaction.objects.select_related("product", "warehouse", "created_by")
+        InventoryTransaction.objects.select_related("product", "warehouse")
         .filter(warehouse__in=_warehouses(user))
-        .order_by("-created_at")
+        .order_by("-created_at", "-pk")
     )
 
 
 def _filter_stock(queryset, params):
-    if params.get("warehouse"):
-        queryset = queryset.filter(warehouse_id=params["warehouse"])
-    if params.get("category"):
-        queryset = queryset.filter(product__category_id=params["category"])
-    if params.get("product"):
-        queryset = queryset.filter(product_id=params["product"])
+    warehouse = _id_param(params, "warehouse")
+    if warehouse:
+        queryset = queryset.filter(warehouse_id=warehouse)
+    category = _id_param(params, "category")
+    if category:
+        queryset = queryset.filter(product__category_id=category)
+    product = _id_param(params, "product")
+    if product:
+        queryset = queryset.filter(product_id=product)
     if params.get("status"):
         queryset = queryset.filter(status=params["status"])
     return queryset.order_by("warehouse__code", "product__sku")
@@ -382,16 +422,20 @@ def _sales_total(user, start, end):
 
 
 def _value_by_warehouse(stock):
-    grouped = {}
-    for row in stock.select_related("warehouse", "product"):
-        bucket = grouped.setdefault(
-            row.warehouse_id,
-            {"warehouse_id": row.warehouse_id, "code": row.warehouse.code, "name": row.warehouse.name, "value": Decimal("0")},
-        )
-        bucket["value"] += row.on_hand * row.product.cost_price
+    grouped = (
+        stock.order_by()
+        .values("warehouse_id", "warehouse__code", "warehouse__name")
+        .annotate(total_value=Sum(STOCK_VALUE))
+        .order_by("warehouse__code")
+    )
     return [
-        {**bucket, "value": money(bucket["value"])}
-        for bucket in sorted(grouped.values(), key=lambda item: item["code"])
+        {
+            "warehouse_id": row["warehouse_id"],
+            "code": row["warehouse__code"],
+            "name": row["warehouse__name"],
+            "value": money(row["total_value"]),
+        }
+        for row in grouped
     ]
 
 
@@ -470,8 +514,8 @@ def _sales_row(item):
 
 
 def _require_range(params):
-    start = _parse_bound(params.get("created_after"), end=False)
-    end = _parse_bound(params.get("created_before"), end=True)
+    start = _parse_bound(params.get("created_after"), end=False, field="created_after")
+    end = _parse_bound(params.get("created_before"), end=True, field="created_before")
     if start is None or end is None:
         raise ValidationError(
             {
@@ -486,14 +530,32 @@ def _require_range(params):
     return start, end
 
 
-def _parse_bound(value, end):
+def _id_param(params, key):
+    """Return a positive integer id from the query string, None if absent, or raise a 400."""
+    value = params.get(key)
     if value in (None, ""):
         return None
-    parsed = parse_datetime(str(value))
+    try:
+        number = int(str(value).strip())
+    except ValueError:
+        raise ValidationError({key: "Enter a valid id."}) from None
+    if number < 1:
+        raise ValidationError({key: "Enter a valid id."})
+    return number
+
+
+def _parse_bound(value, end, field="created_after"):
+    if value in (None, ""):
+        return None
+    try:
+        # parse_* return None for a bad format and raise ValueError for an impossible date.
+        parsed = parse_datetime(str(value))
+        parsed_date = None if parsed is not None else parse_date(str(value))
+    except ValueError:
+        raise ValidationError({field: "Enter a valid date."}) from None
     if parsed is None:
-        parsed_date = parse_date(str(value))
         if parsed_date is None:
-            raise ValidationError({"created_after": "Enter a valid date."})
+            raise ValidationError({field: "Enter a valid date."})
         parsed = datetime.combine(parsed_date, time.max if end else time.min)
     if timezone.is_naive(parsed):
         parsed = timezone.make_aware(parsed, timezone.get_current_timezone())

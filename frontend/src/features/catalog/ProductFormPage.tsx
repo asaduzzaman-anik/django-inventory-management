@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useParams } from "react-router-dom"
 
 import { api, toast } from "../../api/client.ts"
-import { fetchPage } from "../../api/paging.ts"
+import { fetchAllPages } from "../../api/paging.ts"
 import { Spinner } from "../../components/ui/Spinner.tsx"
 import type { Supplier } from "../suppliers/types.ts"
 import { ProductForm } from "./ProductForm.tsx"
@@ -22,11 +22,11 @@ export function ProductFormPage() {
   })
   const categories = useQuery({
     queryKey: ["categories", "options"],
-    queryFn: () => fetchPage<Category>("/categories/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Category>("/categories/", { page_size: 100, ordering: "name" }),
   })
   const suppliers = useQuery({
     queryKey: ["suppliers", "options"],
-    queryFn: () => fetchPage<Supplier>("/suppliers/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Supplier>("/suppliers/", { page_size: 100, ordering: "name" }),
   })
 
   async function onSubmit(values: ProductValues, file: File | null) {

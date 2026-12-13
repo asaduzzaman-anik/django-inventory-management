@@ -11,7 +11,9 @@ from apps.inventory.services import (
     BusinessRuleError,
     Conflict,
     allocate_number,
+    lock_stock_rows,
     post_stock_increase,
+    validate_whole_quantity,
 )
 from apps.purchasing.models import PurchaseOrder, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem
 
@@ -149,7 +151,7 @@ def cancel_purchase_order(*, order, user, request=None):
 
 
 def receive_purchase_order(*, order, items, user, note="", idempotency_key=None, request=None):
-    replay = _existing_receipt(idempotency_key, user)
+    replay = _existing_receipt(idempotency_key, user, order)
     if replay is not None:
         return replay, False
     try:
@@ -163,7 +165,7 @@ def receive_purchase_order(*, order, items, user, note="", idempotency_key=None,
                 request=request,
             )
     except IntegrityError:
-        replay = _existing_receipt(idempotency_key, user)
+        replay = _existing_receipt(idempotency_key, user, order)
         if replay is not None:
             return replay, False
         raise
@@ -171,7 +173,9 @@ def receive_purchase_order(*, order, items, user, note="", idempotency_key=None,
 
 
 def _post_receipt(*, order, items, user, note, idempotency_key, request):
-    order = PurchaseOrder.objects.select_for_update().select_related("warehouse").get(pk=order.pk)
+    # of=("self",): lock only the order row, not the joined warehouse, which stock postings
+    # elsewhere read-lock through foreign key checks.
+    order = PurchaseOrder.objects.select_for_update(of=("self",)).select_related("warehouse").get(pk=order.pk)
     if order.status not in RECEIVABLE:
         raise BusinessRuleError("Only an approved purchase order can be received.")
     if not order.warehouse.is_active:
@@ -179,7 +183,10 @@ def _post_receipt(*, order, items, user, note, idempotency_key, request):
     if not items:
         raise ValidationError({"items": "Add at least one line."})
 
-    locked_lines = {line.pk: line for line in order.items.select_for_update().select_related("product").order_by("pk")}
+    locked_lines = {
+        line.pk: line
+        for line in order.items.select_for_update(of=("self",)).select_related("product").order_by("pk")
+    }
     item_ids = [item["item_id"] for item in items]
     if len(item_ids) != len(set(item_ids)):
         raise ValidationError({"items": "Each line can appear only once."})
@@ -191,11 +198,14 @@ def _post_receipt(*, order, items, user, note, idempotency_key, request):
             raise ValidationError({"items": "Each line must belong to this purchase order."})
         if item["quantity"] <= 0:
             raise ValidationError({"items": "Quantity must be greater than zero."})
+        validate_whole_quantity(line.product, item["quantity"])
         remaining = line.quantity_ordered - line.quantity_received
         if item["quantity"] > remaining:
             raise BusinessRuleError(f"Receive quantity exceeds the remaining quantity for {line.product.sku}.")
         accepted.append((line, item["quantity"]))
 
+    # Lock the stock rows before the number, so the shared sequence row is held only briefly.
+    lock_stock_rows([(line.product, order.warehouse) for line, _ in accepted])
     receipt = PurchaseReceipt.objects.create(
         number=allocate_number(RECEIPT_PREFIX),
         purchase_order=order,
@@ -274,6 +284,7 @@ def _validate_new_lines(items):
             raise ValidationError({"items": f"{product.sku} is inactive."})
         if item["quantity_ordered"] <= 0:
             raise ValidationError({"items": "Quantity must be greater than zero."})
+        validate_whole_quantity(product, item["quantity_ordered"])
         if item["unit_cost"] < 0:
             raise ValidationError({"items": "Unit cost cannot be negative."})
 
@@ -310,7 +321,7 @@ def _schedule(order_id, event):
     transaction.on_commit(lambda order_id=order_id, event=event: notify_purchase_event(order_id, event))
 
 
-def _existing_receipt(idempotency_key, user):
+def _existing_receipt(idempotency_key, user, order):
     if not idempotency_key:
         return None
     existing = _receipt_queryset().filter(idempotency_key=idempotency_key).first()
@@ -318,18 +329,17 @@ def _existing_receipt(idempotency_key, user):
         return None
     if existing.received_by_id != user.pk:
         raise Conflict()
+    if existing.purchase_order_id != order.pk:
+        raise Conflict("This idempotency key was already used for a different purchase order.")
     return existing
 
 
 def _order_queryset():
-    return PurchaseOrder.objects.select_related("supplier", "warehouse", "created_by", "approved_by").prefetch_related(
-        "items__product"
-    )
+    return PurchaseOrder.objects.select_related("supplier", "warehouse").prefetch_related("items__product")
 
 
 def _receipt_queryset():
     return PurchaseReceipt.objects.select_related(
         "purchase_order",
         "purchase_order__warehouse",
-        "received_by",
     ).prefetch_related("items__product")

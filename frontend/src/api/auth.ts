@@ -30,9 +30,12 @@ export async function updateProfile(payload: Pick<CurrentUser, "email" | "first_
   return response.data
 }
 
+// The server revokes every older token and returns a fresh pair for this session.
 export async function changePassword(currentPassword: string, newPassword: string) {
-  await api.post("/auth/change-password/", {
+  const response = await api.post<{ access: string; refresh: string }>("/auth/change-password/", {
     current_password: currentPassword,
     new_password: newPassword,
   })
+  setAccessToken(response.data.access)
+  setRefreshToken(response.data.refresh)
 }

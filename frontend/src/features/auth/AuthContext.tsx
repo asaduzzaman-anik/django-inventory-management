@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 
 import { fetchMe, loginRequest, logoutRequest } from "../../api/auth.ts"
 import { getRefreshToken, refreshSession, setAccessToken, setRefreshToken } from "../../api/client.ts"
+import { queryClient } from "../../api/queryClient.ts"
 import type { CurrentUser } from "../../types/api.ts"
 
 type AuthContextValue = {
@@ -64,8 +65,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(await fetchMe())
       },
       async logout() {
-        await logoutRequest()
-        setUser(null)
+        try {
+          await logoutRequest()
+        } catch {
+          // Tokens are already cleared locally; the server call is best effort.
+        } finally {
+          queryClient.clear()
+          setUser(null)
+        }
       },
     }),
     [ready, user],

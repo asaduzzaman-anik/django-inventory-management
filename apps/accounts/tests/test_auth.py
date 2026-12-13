@@ -156,11 +156,32 @@ def test_change_password_replaces_the_password(client, user):
         {"current_password": PASSWORD, "new_password": NEW_PASSWORD},
         format="json",
     )
-    assert changed.status_code == 204
+    assert changed.status_code == 200
+    assert {"access", "refresh"} <= changed.json().keys()
 
     client.credentials()
     assert login(client).status_code == 401
     assert login(client, password=NEW_PASSWORD).status_code == 200
+
+
+@pytest.mark.django_db
+def test_change_password_revokes_older_tokens(client, user):
+    old = login(client).json()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {old['access']}")
+    new = client.post(
+        "/api/v1/auth/change-password/",
+        {"current_password": PASSWORD, "new_password": NEW_PASSWORD},
+        format="json",
+    ).json()
+
+    assert client.get("/api/v1/auth/me/").status_code == 401
+    client.credentials()
+    assert client.post("/api/v1/auth/refresh/", {"refresh": old["refresh"]}, format="json").status_code == 401
+
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {new['access']}")
+    assert client.get("/api/v1/auth/me/").status_code == 200
+    client.credentials()
+    assert client.post("/api/v1/auth/refresh/", {"refresh": new["refresh"]}, format="json").status_code == 200
 
 
 @pytest.mark.django_db

@@ -3,7 +3,7 @@ import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 
 import { api, toast } from "../../api/client.ts"
-import { fetchPage } from "../../api/paging.ts"
+import { fetchAllPages } from "../../api/paging.ts"
 import { Button } from "../../components/ui/Button.tsx"
 import { Select } from "../../components/ui/Select.tsx"
 import { Spinner } from "../../components/ui/Spinner.tsx"
@@ -27,7 +27,7 @@ export function PurchaseFormPage() {
   const { warehouses, products } = useInventoryChoices()
   const suppliers = useQuery({
     queryKey: ["suppliers", "options", "active"],
-    queryFn: () => fetchPage<Supplier>("/suppliers/", { is_active: true, page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Supplier>("/suppliers/", { is_active: true, page_size: 100, ordering: "name" }),
   })
 
   if ((orderId !== null && order.isPending) || warehouses.isPending || products.isPending || suppliers.isPending) {

@@ -5,6 +5,7 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom"
 
 import logo from "../assets/logo.svg?raw"
 import { setSessionHandlers } from "../api/client.ts"
+import { queryClient } from "../api/queryClient.ts"
 import { Toast } from "../components/Toast.tsx"
 import { useAuth } from "../features/auth/AuthContext.tsx"
 import { NotificationMenu } from "../features/notifications/NotificationMenu.tsx"
@@ -42,12 +43,14 @@ export function AppLayout() {
   useEffect(() => {
     setSessionHandlers({
       onSessionExpired: () => {
+        queryClient.clear()
         setUser(null)
         navigate("/login", { replace: true })
       },
       onAccessDenied: () => navigate("/access-denied", { replace: true }),
       onToast: setMessage,
     })
+    return () => setSessionHandlers({})
   }, [navigate, setUser])
 
   useEffect(() => {

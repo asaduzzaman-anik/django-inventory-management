@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { useState } from "react"
 
-import { fetchPage } from "../../api/paging.ts"
+import { fetchAllPages, fetchPage } from "../../api/paging.ts"
 import { QueryState } from "../../components/QueryState.tsx"
 import { DateRangePicker } from "../../components/ui/DateRangePicker.tsx"
 import { Pagination } from "../../components/ui/Pagination.tsx"
@@ -40,11 +40,11 @@ export function PurchaseReportPage() {
   }
   const warehouses = useQuery({
     queryKey: ["warehouses", "options"],
-    queryFn: () => fetchPage<Warehouse>("/warehouses/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Warehouse>("/warehouses/", { page_size: 100, ordering: "name" }),
   })
   const suppliers = useQuery({
     queryKey: ["suppliers", "options"],
-    queryFn: () => fetchPage<Supplier>("/suppliers/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Supplier>("/suppliers/", { page_size: 100, ordering: "name" }),
   })
   const ready = Boolean(createdAfter && createdBefore)
   const query = useQuery({

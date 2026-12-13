@@ -1,6 +1,7 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from "axios"
 
 import type { ApiErrorBody } from "../types/api.ts"
+import { queryClient } from "./queryClient.ts"
 
 const REFRESH_KEY = "inventory.refresh"
 
@@ -10,9 +11,24 @@ let onSessionExpired: (() => void) | null = null
 let onAccessDenied: (() => void) | null = null
 let onToast: ((message: string) => void) | null = null
 
-export const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api/v1",
-})
+// Strips trailing slashes. Without VITE_API_URL, dev talks to the local Django server and a
+// production build calls the API on its own origin.
+export function normalizeBaseUrl(value: string | undefined, dev: boolean) {
+  const raw = (value ?? "").trim() || (dev ? "http://127.0.0.1:8000/api/v1" : "/api/v1")
+  return raw.replace(/\/+$/, "")
+}
+
+export const API_BASE_URL = normalizeBaseUrl(import.meta.env.VITE_API_URL, import.meta.env.DEV)
+
+// Turns a server-relative URL (such as /media/x.jpg) into one on the API's origin.
+export function apiAssetUrl(url: string | null | undefined, base = API_BASE_URL) {
+  if (!url) return ""
+  if (!url.startsWith("/") || url.startsWith("//")) return url
+  const origin = /^https?:\/\//i.test(base) ? new URL(base).origin : ""
+  return `${origin}${url}`
+}
+
+export const api = axios.create({ baseURL: API_BASE_URL })
 
 export function getAccessToken() {
   return accessToken
@@ -66,27 +82,53 @@ export function refreshSession() {
   return refreshing
 }
 
-async function refreshAccess() {
-  const refresh = getRefreshToken()
+async function refreshAccess(): Promise<string | null> {
+  return refreshWith(getRefreshToken(), true)
+}
+
+async function refreshWith(refresh: string | null, allowRetry: boolean): Promise<string | null> {
   if (!refresh) {
     return null
   }
   try {
-    const response = await axios.post(`${api.defaults.baseURL}/auth/refresh/`, { refresh })
+    const response = await axios.post(`${API_BASE_URL}/auth/refresh/`, { refresh })
     accessToken = response.data.access
     if (response.data.refresh) {
       setRefreshToken(response.data.refresh)
     }
     return accessToken
-  } catch {
+  } catch (error) {
+    const status = (error as AxiosError).response?.status
+    if (status !== 400 && status !== 401) {
+      // Network failure or server error: keep the session and let the caller fail this request.
+      return null
+    }
+    const stored = getRefreshToken()
+    if (stored && stored !== refresh) {
+      // Another tab rotated the token first. Try once with the one it saved.
+      return allowRetry ? refreshWith(stored, false) : null
+    }
     accessToken = null
     setRefreshToken(null)
     return null
   }
 }
 
+const WRITE_METHODS = new Set(["post", "put", "patch", "delete"])
+
+// Stock, order and document writes can create notifications server-side, so refresh the bell.
+export function refreshesNotifications(method: string | undefined, url: string | undefined) {
+  const path = url ?? ""
+  return WRITE_METHODS.has((method ?? "").toLowerCase()) && !path.includes("/auth/") && !path.includes("notifications")
+}
+
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (refreshesNotifications(response.config.method, response.config.url)) {
+      void queryClient.invalidateQueries({ queryKey: ["notifications"] })
+    }
+    return response
+  },
   async (error: AxiosError<ApiErrorBody>) => {
     const original = error.config as Retriable | undefined
     const url = original?.url ?? ""
@@ -105,7 +147,9 @@ api.interceptors.response.use(
         original.headers.Authorization = `Bearer ${next}`
         return api(original)
       }
-      onSessionExpired?.()
+      if (!getRefreshToken()) {
+        onSessionExpired?.()
+      }
       return Promise.reject(error)
     }
 

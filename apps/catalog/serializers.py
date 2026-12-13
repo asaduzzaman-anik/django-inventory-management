@@ -58,11 +58,17 @@ class CategorySerializer(serializers.ModelSerializer):
             validated_data["slug"] = allocate_slug(validated_data["name"])
         return super().create(validated_data)
 
+    def update(self, instance, validated_data):
+        # A blank slug on update means "generate one", as on create; never store "".
+        if "slug" in validated_data and not validated_data["slug"]:
+            validated_data["slug"] = allocate_slug(validated_data.get("name", instance.name))
+        return super().update(instance, validated_data)
+
 
 class ProductSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
     preferred_supplier_name = serializers.SerializerMethodField()
-    barcode = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    barcode = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=64)
 
     class Meta:
         model = Product
@@ -91,9 +97,16 @@ class ProductSerializer(serializers.ModelSerializer):
         return value.strip().upper()
 
     def validate_barcode(self, value):
-        if not value:
-            return None
-        return value.strip() or None
+        # The explicit field drops the model's unique validator, so check it here
+        # instead of letting the database raise an IntegrityError (a 500).
+        barcode = (value or "").strip() or None
+        if barcode is not None:
+            queryset = Product.objects.filter(barcode=barcode)
+            if self.instance is not None and self.instance.pk:
+                queryset = queryset.exclude(pk=self.instance.pk)
+            if queryset.exists():
+                raise serializers.ValidationError("A product with this barcode already exists.")
+        return barcode
 
     def validate_category(self, category):
         current_id = getattr(self.instance, "category_id", None)

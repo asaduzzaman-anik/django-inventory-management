@@ -39,9 +39,8 @@ export function productPayload(values: ProductValues, file: File | null) {
     data.append("name", values.name)
     data.append("description", values.description)
     data.append("category", values.category)
-    if (values.preferred_supplier) {
-      data.append("preferred_supplier", values.preferred_supplier)
-    }
+    // Always sent: an empty value clears the supplier (DRF reads "" as null).
+    data.append("preferred_supplier", values.preferred_supplier)
     data.append("cost_price", values.cost_price)
     data.append("selling_price", values.selling_price)
     data.append("reorder_level", values.reorder_level)

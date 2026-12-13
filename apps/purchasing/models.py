@@ -46,6 +46,7 @@ class PurchaseOrder(TimeStampedModel):
         indexes = [
             models.Index(fields=["status", "created_at"]),
             models.Index(fields=["warehouse", "status"]),
+            models.Index(fields=["warehouse", "-created_at"]),
         ]
 
     def __str__(self):
@@ -89,6 +90,9 @@ class PurchaseReceipt(models.Model):
 
     class Meta:
         ordering = ["-received_at"]
+        indexes = [
+            models.Index(fields=["-received_at"]),
+        ]
 
     def __str__(self):
         return self.number

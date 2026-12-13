@@ -75,7 +75,9 @@ class SalesOrderCreateSerializer(serializers.Serializer):
     customer_email = serializers.EmailField(required=False, allow_blank=True)
     customer_phone = serializers.CharField(required=False, allow_blank=True, max_length=30)
     discount_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
-    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+    tax_rate = serializers.DecimalField(
+        max_digits=5, decimal_places=2, required=False, min_value=Decimal("0"), max_value=Decimal("100")
+    )
     notes = serializers.CharField(required=False, allow_blank=True)
     items = SalesOrderItemWriteSerializer(many=True)
 
@@ -86,7 +88,9 @@ class SalesOrderUpdateSerializer(serializers.Serializer):
     customer_email = serializers.EmailField(required=False, allow_blank=True)
     customer_phone = serializers.CharField(required=False, allow_blank=True, max_length=30)
     discount_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
-    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+    tax_rate = serializers.DecimalField(
+        max_digits=5, decimal_places=2, required=False, min_value=Decimal("0"), max_value=Decimal("100")
+    )
     notes = serializers.CharField(required=False, allow_blank=True)
     items = SalesOrderItemWriteSerializer(many=True, required=False)
 

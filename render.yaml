@@ -1,0 +1,83 @@
+# Render Blueprint: the Django API and the React frontend, both on the free plan.
+# Deploy: Render dashboard → New → Blueprint → pick this repository. See docs/DEPLOY-FREE.md.
+# Values marked sync: false are asked for once, when the Blueprint is created.
+
+services:
+  - type: web
+    name: inventory-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: sh deploy/render/start.sh
+    autoDeploy: true
+    envVars:
+      - key: DJANGO_SETTINGS_MODULE
+        value: config.settings.prod
+      - key: SECRET_KEY
+        generateValue: true
+      - key: JWT_SIGNING_KEY
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      # No worker and no Redis on the free plan.
+      - key: CELERY_TASK_ALWAYS_EAGER
+        value: "True"
+      - key: CACHE_BACKEND
+        value: database
+      - key: WEB_CONCURRENCY
+        value: "2"
+      # Aiven MySQL
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_NAME
+        sync: false
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_SSL_MODE
+        value: REQUIRED
+      # cloudinary://<api_key>:<api_secret>@<cloud_name>
+      - key: CLOUDINARY_URL
+        sync: false
+      # The frontend's URL, e.g. https://inventory-web.onrender.com
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      # Django admin path ending in "/", hard to guess, e.g. manage-7f3k2/
+      - key: ADMIN_URL
+        sync: false
+      # First admin account, created on start if missing. Remove the password
+      # from Render after your first login, then change it in the app.
+      - key: DJANGO_SUPERUSER_USERNAME
+        sync: false
+      - key: DJANGO_SUPERUSER_EMAIL
+        sync: false
+      - key: DJANGO_SUPERUSER_PASSWORD
+        sync: false
+
+  - type: web
+    name: inventory-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeploy: true
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+    envVars:
+      # The API's URL plus /api/v1, e.g. https://inventory-api.onrender.com/api/v1
+      - key: VITE_API_URL
+        sync: false

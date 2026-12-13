@@ -12,10 +12,12 @@ from apps.inventory.services import (
     BusinessRuleError,
     Conflict,
     allocate_number,
+    lock_stock_rows,
     post_sale,
     post_stock_increase,
     release_reservation,
     reserve_stock,
+    validate_whole_quantity,
 )
 from apps.sales.models import SalesOrder, SalesOrderItem, SalesReturn, SalesReturnItem
 
@@ -23,6 +25,7 @@ ORDER_PREFIX = "SO"
 RETURN_PREFIX = "SR"
 OPEN_RESERVATION = {SalesOrder.Status.CONFIRMED, SalesOrder.Status.PROCESSING}
 COMPLETABLE = {SalesOrder.Status.CONFIRMED, SalesOrder.Status.PROCESSING}
+MAX_TAX_RATE = Decimal("100")
 
 
 def create_sales_order(
@@ -115,6 +118,8 @@ def update_sales_order(*, order, user, changes, request=None):
 def update_payment_status(*, order, user, payment_status, request=None):
     with transaction.atomic():
         order = SalesOrder.objects.select_for_update().get(pk=order.pk)
+        if order.status == SalesOrder.Status.CANCELLED:
+            raise BusinessRuleError("The payment status of a cancelled sales order cannot change.")
         previous = order.payment_status
         order.payment_status = payment_status
         order.save(update_fields=["payment_status", "updated_at"])
@@ -131,7 +136,7 @@ def update_payment_status(*, order, user, payment_status, request=None):
 
 def confirm_sales_order(*, order, user, request=None):
     with transaction.atomic():
-        order = SalesOrder.objects.select_for_update().select_related("warehouse").get(pk=order.pk)
+        order = SalesOrder.objects.select_for_update(of=("self",)).select_related("warehouse").get(pk=order.pk)
         if order.status != SalesOrder.Status.DRAFT:
             raise BusinessRuleError("Only a draft sales order can be confirmed.")
         if not order.warehouse.is_active:
@@ -165,7 +170,7 @@ def process_sales_order(*, order, user, request=None):
 
 def complete_sales_order(*, order, user, request=None):
     with transaction.atomic():
-        order = SalesOrder.objects.select_for_update().select_related("warehouse").get(pk=order.pk)
+        order = SalesOrder.objects.select_for_update(of=("self",)).select_related("warehouse").get(pk=order.pk)
         if order.status not in COMPLETABLE:
             raise BusinessRuleError("Only a confirmed sales order can be completed.")
         lines = list(order.items.select_related("product"))
@@ -188,7 +193,7 @@ def complete_sales_order(*, order, user, request=None):
 
 def cancel_sales_order(*, order, user, request=None):
     with transaction.atomic():
-        order = SalesOrder.objects.select_for_update().select_related("warehouse").get(pk=order.pk)
+        order = SalesOrder.objects.select_for_update(of=("self",)).select_related("warehouse").get(pk=order.pk)
         if order.status == SalesOrder.Status.COMPLETED:
             raise BusinessRuleError("A completed sales order cannot be cancelled.")
         if order.status == SalesOrder.Status.CANCELLED:
@@ -209,7 +214,7 @@ def cancel_sales_order(*, order, user, request=None):
 
 
 def create_sales_return(*, order, items, user, note="", idempotency_key=None, request=None):
-    replay = _existing_return(idempotency_key, user)
+    replay = _existing_return(idempotency_key, user, order)
     if replay is not None:
         return replay, False
     try:
@@ -223,7 +228,7 @@ def create_sales_return(*, order, items, user, note="", idempotency_key=None, re
                 request=request,
             )
     except IntegrityError:
-        replay = _existing_return(idempotency_key, user)
+        replay = _existing_return(idempotency_key, user, order)
         if replay is not None:
             return replay, False
         raise
@@ -231,13 +236,20 @@ def create_sales_return(*, order, items, user, note="", idempotency_key=None, re
 
 
 def _post_return(*, order, items, user, note, idempotency_key, request):
-    order = SalesOrder.objects.select_for_update().select_related("warehouse").get(pk=order.pk)
+    order = SalesOrder.objects.select_for_update(of=("self",)).select_related("warehouse").get(pk=order.pk)
     if order.status != SalesOrder.Status.COMPLETED:
         raise BusinessRuleError("Only a completed sales order can be returned.")
     if not items:
         raise ValidationError({"items": "Add at least one line."})
     locked_lines = {
-        line.pk: line for line in order.items.select_related("product").select_for_update().order_by("product_id")
+        line.pk: line
+        for line in order.items.select_related("product").select_for_update(of=("self",)).order_by("product_id")
+    }
+    returned = {
+        row["sales_order_item_id"]: row["total"]
+        for row in SalesReturnItem.objects.filter(sales_order_item__sales_order=order)
+        .values("sales_order_item_id")
+        .annotate(total=Sum("quantity"))
     }
     item_ids = [item["item_id"] for item in items]
     if len(item_ids) != len(set(item_ids)):
@@ -250,12 +262,15 @@ def _post_return(*, order, items, user, note, idempotency_key, request):
             raise ValidationError({"items": "Each line must belong to this sales order."})
         if item["quantity"] <= 0:
             raise ValidationError({"items": "Quantity must be greater than zero."})
-        already = line.return_items.aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+        validate_whole_quantity(line.product, item["quantity"])
+        already = returned.get(line.pk) or Decimal("0")
         remaining = line.quantity - already
         if item["quantity"] > remaining:
             raise BusinessRuleError(f"Return quantity exceeds the remaining quantity for {line.product.sku}.")
         accepted.append((line, item["quantity"]))
 
+    # Lock the stock rows before the number, so the shared sequence row is held only briefly.
+    lock_stock_rows([(line.product, order.warehouse) for line, _ in accepted])
     document = SalesReturn.objects.create(
         number=allocate_number(RETURN_PREFIX),
         sales_order=order,
@@ -314,6 +329,7 @@ def _validate_lines(items):
             raise ValidationError({"items": f"{product.sku} is inactive."})
         if item["quantity"] <= 0:
             raise ValidationError({"items": "Quantity must be greater than zero."})
+        validate_whole_quantity(product, item["quantity"])
         unit_price = item["unit_price"] if item.get("unit_price") is not None else product.selling_price
         if unit_price < 0:
             raise ValidationError({"items": "Unit price cannot be negative."})
@@ -326,6 +342,8 @@ def _validate_money(discount_amount, tax_rate):
         raise ValidationError({"discount_amount": "Discount cannot be negative."})
     if tax_rate < 0:
         raise ValidationError({"tax_rate": "Tax rate cannot be negative."})
+    if tax_rate > MAX_TAX_RATE:
+        raise ValidationError({"tax_rate": "Tax rate cannot exceed 100%."})
 
 
 def _replace_lines(order, items):
@@ -377,7 +395,7 @@ def _existing_order(idempotency_key, user):
     return existing
 
 
-def _existing_return(idempotency_key, user):
+def _existing_return(idempotency_key, user, order):
     if not idempotency_key:
         return None
     existing = _return_queryset().filter(idempotency_key=idempotency_key).first()
@@ -385,17 +403,17 @@ def _existing_return(idempotency_key, user):
         return None
     if existing.created_by_id != user.pk:
         raise Conflict()
+    if existing.sales_order_id != order.pk:
+        raise Conflict("This idempotency key was already used for a different sales order.")
     return existing
 
 
 def _order_queryset():
-    return SalesOrder.objects.select_related("warehouse", "created_by").prefetch_related(
+    return SalesOrder.objects.select_related("warehouse").prefetch_related(
         "items__product",
         "items__return_items",
     )
 
 
 def _return_queryset():
-    return SalesReturn.objects.select_related("sales_order", "sales_order__warehouse", "created_by").prefetch_related(
-        "items__product"
-    )
+    return SalesReturn.objects.select_related("sales_order").prefetch_related("items__product")

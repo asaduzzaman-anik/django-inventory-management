@@ -4,7 +4,7 @@ import { useState } from "react"
 import { useForm } from "react-hook-form"
 
 import { api, toast } from "../../api/client.ts"
-import { fetchPage } from "../../api/paging.ts"
+import { fetchAllPages } from "../../api/paging.ts"
 import { ListFilters } from "../../components/ListFilters.tsx"
 import { QueryState } from "../../components/QueryState.tsx"
 import { Badge } from "../../components/ui/Badge.tsx"
@@ -33,7 +33,7 @@ export function CategoryListPage() {
   const query = useQuery({
     queryKey: ["categories", list.appliedSearch, list.active, list.page, list.ordering],
     queryFn: () =>
-      fetchPage<Category>("/categories/", {
+      fetchAllPages<Category>("/categories/", {
         search: list.appliedSearch,
         is_active: list.active || undefined,
         page: list.page,
@@ -44,7 +44,7 @@ export function CategoryListPage() {
 
   const options = useQuery({
     queryKey: ["categories", "options"],
-    queryFn: () => fetchPage<Category>("/categories/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Category>("/categories/", { page_size: 100, ordering: "name" }),
   })
 
   async function save(values: CategoryValues) {

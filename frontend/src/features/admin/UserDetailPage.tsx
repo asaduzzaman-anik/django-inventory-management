@@ -3,7 +3,7 @@ import { useState } from "react"
 import { Link, useParams } from "react-router-dom"
 
 import { api, toast } from "../../api/client.ts"
-import { fetchPage } from "../../api/paging.ts"
+import { fetchAllPages } from "../../api/paging.ts"
 import { Button } from "../../components/ui/Button.tsx"
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog.tsx"
 import { Select } from "../../components/ui/Select.tsx"
@@ -34,7 +34,7 @@ export function UserDetailPage() {
   })
   const warehouses = useQuery({
     queryKey: ["warehouses", "options"],
-    queryFn: () => fetchPage<Warehouse>("/warehouses/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Warehouse>("/warehouses/", { page_size: 100, ordering: "name" }),
   })
 
   const selectedRole = role || user.data?.role || ""

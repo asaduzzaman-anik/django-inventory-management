@@ -33,3 +33,9 @@ frontend/dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# Production secrets
+.env.prod
+
+# Redis snapshot from local runs
+dump.rdb

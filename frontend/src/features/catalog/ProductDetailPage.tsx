@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { Link, useParams } from "react-router-dom"
 
-import { api, toast } from "../../api/client.ts"
+import { api, apiAssetUrl, toast } from "../../api/client.ts"
 import { fetchPage } from "../../api/paging.ts"
 import { Button } from "../../components/ui/Button.tsx"
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog.tsx"
@@ -75,7 +75,7 @@ export function ProductDetailPage() {
           </div>
         ) : null}
       </div>
-      {item.image ? <img src={item.image} alt="" className="h-32 w-32 rounded object-cover" /> : null}
+      {item.image ? <img src={apiAssetUrl(item.image)} alt="" className="h-32 w-32 rounded object-cover" /> : null}
       <dl className="card card-body grid gap-4 text-sm sm:grid-cols-2">
         <Detail label="Category" value={item.category_name} />
         <Detail label="Supplier" value={item.preferred_supplier_name ?? "—"} />

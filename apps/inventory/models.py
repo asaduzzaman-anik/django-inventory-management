@@ -103,6 +103,9 @@ class StockReceipt(TimeStampedModel):
         permissions = [
             ("receive_stock", "Can receive stock"),
         ]
+        indexes = [
+            models.Index(fields=["warehouse", "-created_at"]),
+        ]
 
     def __str__(self):
         return self.number
@@ -149,6 +152,10 @@ class StockTransfer(TimeStampedModel):
         ordering = ["-created_at"]
         permissions = [
             ("transfer_stock", "Can transfer stock"),
+        ]
+        indexes = [
+            models.Index(fields=["source_warehouse", "-created_at"]),
+            models.Index(fields=["destination_warehouse", "-created_at"]),
         ]
 
     def __str__(self):
@@ -209,6 +216,9 @@ class StockAdjustment(TimeStampedModel):
         ordering = ["-created_at"]
         permissions = [
             ("adjust_stock", "Can adjust stock"),
+        ]
+        indexes = [
+            models.Index(fields=["warehouse", "-created_at"]),
         ]
         constraints = [
             models.CheckConstraint(

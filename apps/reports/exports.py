@@ -1,13 +1,32 @@
 import csv
+from decimal import Decimal, InvalidOperation
 from io import BytesIO, StringIO
 
 from django.http import HttpResponse
 from openpyxl import Workbook
 
+# Spreadsheet apps treat cells starting with these as formulas.
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_cell(value):
+    """Neutralise text that a spreadsheet would run as a formula (CSV/formula injection).
+
+    Numbers, including numeric strings such as "-5.000", are left as they are.
+    """
+    if not isinstance(value, str) or not value.startswith(FORMULA_PREFIXES):
+        return value
+    try:
+        if Decimal(value).is_finite():
+            return value
+    except InvalidOperation:
+        pass
+    return "'" + value
+
 
 def export_rows(name, columns, rows, export_format):
     headers = [label for _key, label in columns]
-    values = [[row.get(key, "") for key, _label in columns] for row in rows]
+    values = ([safe_cell(row.get(key, "")) for key, _label in columns] for row in rows)
     if export_format == "csv":
         return _csv(name, headers, values)
     return _xlsx(name, headers, values)
@@ -24,9 +43,8 @@ def _csv(name, headers, values):
 
 
 def _xlsx(name, headers, values):
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = name[:31]
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet(title=name[:31])
     sheet.append(headers)
     for row in values:
         sheet.append(row)
