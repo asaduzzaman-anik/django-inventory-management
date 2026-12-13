@@ -1,4 +1,5 @@
 from apps.audit.models import AuditLog
+from apps.common.clientip import client_ip
 
 
 def log_audit(*, user, action, instance=None, metadata=None, request=None, entity_type="", entity_id="", entity_repr=""):
@@ -10,7 +11,7 @@ def log_audit(*, user, action, instance=None, metadata=None, request=None, entit
     ip_address = None
     user_agent = ""
     if request is not None:
-        ip_address = request.META.get("REMOTE_ADDR") or None
+        ip_address = client_ip(request)
         user_agent = request.META.get("HTTP_USER_AGENT", "")[:255]
 
     return AuditLog.objects.create(

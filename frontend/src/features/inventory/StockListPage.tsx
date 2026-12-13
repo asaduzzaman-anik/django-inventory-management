@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
 
-import { fetchPage } from "../../api/paging.ts"
+import { fetchAllPages, fetchPage } from "../../api/paging.ts"
 import { QueryState } from "../../components/QueryState.tsx"
 import { Badge } from "../../components/ui/Badge.tsx"
 import { Pagination } from "../../components/ui/Pagination.tsx"
@@ -41,11 +41,11 @@ export function StockListPage() {
 
   const warehouses = useQuery({
     queryKey: ["warehouses", "options"],
-    queryFn: () => fetchPage<Warehouse>("/warehouses/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Warehouse>("/warehouses/", { page_size: 100, ordering: "name" }),
   })
   const categories = useQuery({
     queryKey: ["categories", "options"],
-    queryFn: () => fetchPage<Category>("/categories/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Category>("/categories/", { page_size: 100, ordering: "name" }),
   })
   const query = useQuery({
     queryKey: ["stock", appliedSearch, warehouse, category, status, page, ordering],

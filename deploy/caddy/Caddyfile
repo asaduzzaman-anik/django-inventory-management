@@ -1,0 +1,23 @@
+# One domain serves everything. Caddy gets and renews the HTTPS certificate itself.
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Uploaded product images, from the volume Django writes to.
+	handle /media/* {
+		root * /srv
+		file_server
+	}
+
+	# Django: REST API, Swagger, admin (at ADMIN_URL), and the admin's static files.
+	@django path /api/* /{$ADMIN_URL:admin/}* /static/*
+	handle @django {
+		reverse_proxy web:8000
+	}
+
+	# React app. Unknown paths fall back to index.html for client-side routing.
+	handle {
+		root * /srv/frontend
+		try_files {path} /index.html
+		file_server
+	}
+}

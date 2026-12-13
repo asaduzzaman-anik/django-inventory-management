@@ -1,6 +1,7 @@
 from django.http import Http404
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from apps.audit.models import AuditLog
@@ -36,6 +37,13 @@ class CanViewReports(RequirePermission):
 
 class CanExportReports(RequirePermission):
     required_permission = "reports.export_reports"
+
+
+class ReportExportThrottle(UserRateThrottle):
+    """Exports read whole date ranges, so each user gets a modest rate."""
+
+    scope = "report_export"
+    rate = "30/minute"
 
 
 class DashboardView(APIView):
@@ -86,6 +94,7 @@ class ProductPerformanceReportView(ReportListView):
 
 class ReportExportView(APIView):
     permission_classes = [CanExportReports]
+    throttle_classes = [ReportExportThrottle]
 
     def perform_content_negotiation(self, request, force=False):
         # `format` is the export type. DRF would otherwise treat it as a renderer.

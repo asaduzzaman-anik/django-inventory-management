@@ -1,3 +1,5 @@
+import { isMoney, isQuantity, MONEY_MESSAGE, QUANTITY_MESSAGE } from "../../utils/decimals.ts"
+
 export type LineDraft = {
   key: string
   product: string
@@ -28,8 +30,14 @@ export function lineIssues(lines: LineDraft[], priceLabel: string) {
     if (!(Number(line.quantity) > 0)) {
       return "Quantity must be greater than zero."
     }
+    if (!isQuantity(line.quantity)) {
+      return `Quantity: ${QUANTITY_MESSAGE}`
+    }
     if (line.price.trim() === "" || Number(line.price) < 0) {
       return `${priceLabel} cannot be negative.`
+    }
+    if (!isMoney(line.price)) {
+      return `${priceLabel}: ${MONEY_MESSAGE}`
     }
   }
   return ""

@@ -64,3 +64,32 @@ def test_production_refuses_debug(tmp_path):
 def test_production_starts_when_required_settings_exist(tmp_path):
     result = _run(tmp_path)
     assert result.returncode == 0, result.stderr
+
+
+def test_production_adds_the_render_hostname(tmp_path):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import django; django.setup(); from django.conf import settings; print(settings.ALLOWED_HOSTS)",
+        ],
+        cwd=tmp_path,
+        env={
+            **{key: value for key, value in os.environ.items() if key not in DROPPED},
+            "DJANGO_SETTINGS_MODULE": "config.settings.prod",
+            "PYTHONPATH": str(ROOT),
+            "SECRET_KEY": "prod-secret-key-value",
+            "DB_NAME": "inventory_management",
+            "DB_USER": "root",
+            "DB_PASSWORD": "secret",
+            "ALLOWED_HOSTS": "",
+            "RENDER_EXTERNAL_HOSTNAME": "inventory-api.onrender.com",
+            "JWT_SIGNING_KEY": "prod-jwt-signing-key",
+            "DEBUG": "False",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "inventory-api.onrender.com" in result.stdout

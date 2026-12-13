@@ -1,7 +1,7 @@
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from rest_framework import serializers
 
-from apps.inventory.models import DocumentSequence
+from apps.inventory.services import lock_sequence
 from apps.suppliers.models import Supplier
 
 CODE_PREFIX = "SUP"
@@ -44,12 +44,7 @@ class SupplierSerializer(serializers.ModelSerializer):
 
 
 def _next_code():
-    try:
-        with transaction.atomic():
-            DocumentSequence.objects.create(prefix=CODE_PREFIX, last_value=0)
-    except IntegrityError:
-        pass
-    sequence = DocumentSequence.objects.select_for_update().get(prefix=CODE_PREFIX)
+    sequence = lock_sequence(CODE_PREFIX)
     while True:
         sequence.last_value += 1
         code = f"{CODE_PREFIX}-{sequence.last_value:03d}"

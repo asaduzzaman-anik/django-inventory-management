@@ -34,6 +34,8 @@ class AuditLog(models.Model):
         indexes = [
             models.Index(fields=["entity_type", "entity_id", "created_at"]),
             models.Index(fields=["user", "created_at"]),
+            # The audit list's default ordering, with or without filters.
+            models.Index(fields=["-created_at"], name="audit_created_desc_idx"),
         ]
 
     def __str__(self):

@@ -40,6 +40,7 @@ export function NotificationMenu() {
   const notes = useQuery({
     queryKey: ["notifications"],
     queryFn: () => fetchPage<Notification>("/notifications/", { page_size: 20 }),
+    refetchInterval: 60_000,
   })
   const unread = (notes.data?.results ?? []).filter((note) => !note.read_at).length
 
@@ -55,8 +56,12 @@ export function NotificationMenu() {
 
   async function openNote(note: Notification) {
     if (!note.read_at) {
-      await api.post(`/notifications/${note.id}/read/`)
-      await queryClient.invalidateQueries({ queryKey: ["notifications"] })
+      try {
+        await api.post(`/notifications/${note.id}/read/`)
+        await queryClient.invalidateQueries({ queryKey: ["notifications"] })
+      } catch {
+        // Still open the linked record; the note stays unread and can be retried.
+      }
     }
     const path = notificationPath(note)
     setOpen(false)

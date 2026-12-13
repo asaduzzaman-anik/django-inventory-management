@@ -27,4 +27,22 @@ describe("document errors", () => {
     }
     expect(documentError(error)).toBe("P13BOLT is inactive.")
   })
+
+  it("shows field and nested line errors that no input displays", () => {
+    const error = {
+      response: {
+        data: {
+          code: "validation_error",
+          detail: "Validation failed.",
+          errors: {
+            customer_email: ["Enter a valid email address."],
+            items: [{}, { quantity: ["Ensure that there are no more than 3 decimal places."] }],
+          },
+        },
+      },
+    }
+    expect(documentError(error)).toBe(
+      "Customer email: Enter a valid email address. Line 2 quantity: Ensure that there are no more than 3 decimal places.",
+    )
+  })
 })

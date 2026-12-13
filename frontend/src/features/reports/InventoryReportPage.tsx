@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { useState } from "react"
 
-import { fetchPage } from "../../api/paging.ts"
+import { fetchAllPages, fetchPage } from "../../api/paging.ts"
 import { QueryState } from "../../components/QueryState.tsx"
 import { Badge } from "../../components/ui/Badge.tsx"
 import { FilterDropdown } from "../../components/ui/FilterDropdown.tsx"
@@ -32,11 +32,11 @@ export function InventoryReportPage() {
   const params = { warehouse: warehouse || undefined, category: category || undefined, status: status || undefined }
   const warehouses = useQuery({
     queryKey: ["warehouses", "options"],
-    queryFn: () => fetchPage<Warehouse>("/warehouses/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Warehouse>("/warehouses/", { page_size: 100, ordering: "name" }),
   })
   const categories = useQuery({
     queryKey: ["categories", "options"],
-    queryFn: () => fetchPage<Category>("/categories/", { page_size: 100, ordering: "name" }),
+    queryFn: () => fetchAllPages<Category>("/categories/", { page_size: 100, ordering: "name" }),
   })
   const query = useQuery({
     queryKey: ["reports", "inventory", warehouse, category, status, page],

@@ -51,6 +51,7 @@ class SalesOrder(TimeStampedModel):
         indexes = [
             models.Index(fields=["status", "created_at"]),
             models.Index(fields=["warehouse", "status"]),
+            models.Index(fields=["warehouse", "-created_at"]),
         ]
 
     def __str__(self):
@@ -88,6 +89,9 @@ class SalesReturn(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+        ]
 
     def __str__(self):
         return self.number

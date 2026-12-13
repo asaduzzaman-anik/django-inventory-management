@@ -21,6 +21,8 @@ from apps.inventory.models import (
 RECEIPT_PREFIX = "RCP"
 TRANSFER_PREFIX = "TRF"
 ADJUSTMENT_PREFIX = "ADJ"
+# Units counted in whole numbers. Quantities for these must have no fraction.
+COUNT_UNITS = {"pcs", "box", "pack"}
 OUTBOUND_REASONS = {
     StockAdjustment.Reason.DAMAGED,
     StockAdjustment.Reason.LOST,
@@ -32,6 +34,12 @@ class Conflict(APIException):
     status_code = 409
     default_detail = "This idempotency key was already used."
     default_code = "conflict"
+
+
+def validate_whole_quantity(product, quantity, field="items"):
+    """Reject fractional quantities for products counted in whole units (pcs, box, pack)."""
+    if product.unit in COUNT_UNITS and quantity != quantity.to_integral_value():
+        raise ValidationError({field: f"{product.sku} is counted in whole {product.unit}; use a whole number."})
 
 
 class BusinessRuleError(APIException):
@@ -104,33 +112,25 @@ def _validate_receipt(warehouse, items):
             raise ValidationError({"items": f"{product.sku} is inactive."})
         if item["quantity"] <= 0:
             raise ValidationError({"items": "Quantity must be greater than zero."})
+        validate_whole_quantity(product, item["quantity"])
         if item["unit_cost"] < 0:
             raise ValidationError({"items": "Unit cost cannot be negative."})
 
 
 def _post_receipt(*, warehouse, items, user, note, idempotency_key, request):
-    number = _next_number(RECEIPT_PREFIX)
     ordered_items = sorted(items, key=lambda item: item["product"].pk)
-    for item in ordered_items:
-        _get_or_lock_stock(item["product"], warehouse)
+    locked = lock_stock_rows([(item["product"], warehouse) for item in ordered_items])
 
+    # Take the number last: the sequence row stays locked until commit.
     receipt = StockReceipt.objects.create(
-        number=number,
+        number=_next_number(RECEIPT_PREFIX),
         warehouse=warehouse,
         note=note,
         idempotency_key=idempotency_key or None,
         created_by=user,
     )
-    product_ids = [item["product"].pk for item in ordered_items]
-    locked = {
-        stock.product_id: stock
-        for stock in StockLevel.objects.select_for_update()
-        .filter(warehouse=warehouse, product_id__in=product_ids)
-        .order_by("pk")
-    }
-
     for item in ordered_items:
-        stock = locked[item["product"].pk]
+        stock = locked[(item["product"].pk, warehouse.pk)]
         stock.on_hand = stock.on_hand + item["quantity"]
         stock.save(update_fields=["on_hand", "updated_at"])
         movement = InventoryTransaction.objects.create(
@@ -172,32 +172,26 @@ def _post_receipt(*, warehouse, items, user, note, idempotency_key, request):
     return _receipt_with_lines(receipt.pk)
 
 
-def _get_or_lock_stock(product, warehouse):
-    stock = StockLevel.objects.select_for_update().filter(product=product, warehouse=warehouse).first()
-    if stock is not None:
-        return stock
-    try:
-        with transaction.atomic():
-            stock = StockLevel.objects.create(
-                product=product,
-                warehouse=warehouse,
-                on_hand=Decimal("0.000"),
-                reserved=Decimal("0.000"),
-            )
-    except IntegrityError:
-        stock = StockLevel.objects.select_for_update().get(product=product, warehouse=warehouse)
-    else:
-        stock = StockLevel.objects.select_for_update().get(pk=stock.pk)
-    return stock
+def lock_sequence(prefix):
+    """Return the DocumentSequence row for prefix, locked until the transaction ends.
 
-
-def _next_number(prefix):
+    Lock first and insert only when the row is missing. Inserting first and catching the
+    duplicate leaves an InnoDB shared lock on the row, and two callers then deadlock
+    upgrading it. Migrations seed the known prefixes, so the insert path is rare.
+    """
+    sequence = DocumentSequence.objects.select_for_update().filter(prefix=prefix).first()
+    if sequence is not None:
+        return sequence
     try:
         with transaction.atomic():
             DocumentSequence.objects.create(prefix=prefix, last_value=0)
     except IntegrityError:
         pass
-    sequence = DocumentSequence.objects.select_for_update().get(prefix=prefix)
+    return DocumentSequence.objects.select_for_update().get(prefix=prefix)
+
+
+def _next_number(prefix):
+    sequence = lock_sequence(prefix)
     sequence.last_value += 1
     sequence.save(update_fields=["last_value"])
     return f"{prefix}-{sequence.last_value:06d}"
@@ -219,10 +213,7 @@ def _receipt_with_lines(receipt_id):
 
 
 def _receipt_queryset():
-    return StockReceipt.objects.select_related("warehouse", "created_by").prefetch_related(
-        "items__product",
-        "items__transaction",
-    )
+    return StockReceipt.objects.select_related("warehouse").prefetch_related("items__product")
 
 
 def transfer_stock(*, source, destination, items, user, note="", idempotency_key=None, request=None):
@@ -294,16 +285,16 @@ def _validate_transfer(source, destination, items):
             raise ValidationError({"items": f"{product.sku} is inactive."})
         if item["quantity"] <= 0:
             raise ValidationError({"items": "Quantity must be greater than zero."})
+        validate_whole_quantity(product, item["quantity"])
 
 
 def _post_transfer(*, source, destination, items, user, note, idempotency_key, request):
-    number = _next_number(TRANSFER_PREFIX)
     ordered_items = sorted(items, key=lambda item: item["product"].pk)
     pairs = []
     for item in ordered_items:
         pairs.append((item["product"], source))
         pairs.append((item["product"], destination))
-    locked = _lock_stock_rows(pairs)
+    locked = lock_stock_rows(pairs)
 
     for item in ordered_items:
         stock = locked[(item["product"].pk, source.pk)]
@@ -312,7 +303,7 @@ def _post_transfer(*, source, destination, items, user, note, idempotency_key, r
             raise BusinessRuleError(f"Insufficient available stock for {item['product'].sku}.")
 
     document = StockTransfer.objects.create(
-        number=number,
+        number=_next_number(TRANSFER_PREFIX),
         source_warehouse=source,
         destination_warehouse=destination,
         note=note,
@@ -389,6 +380,7 @@ def _validate_adjustment(warehouse, product, quantity_change, reason, note):
         raise ValidationError({"product": f"{product.sku} is inactive."})
     if quantity_change == 0:
         raise ValidationError({"quantity_change": "Quantity change cannot be zero."})
+    validate_whole_quantity(product, quantity_change, field="quantity_change")
     if reason == StockAdjustment.Reason.FOUND and quantity_change < 0:
         raise ValidationError({"quantity_change": "Found stock must increase on-hand."})
     if reason in OUTBOUND_REASONS and quantity_change > 0:
@@ -398,8 +390,7 @@ def _validate_adjustment(warehouse, product, quantity_change, reason, note):
 
 
 def _post_adjustment(*, warehouse, product, quantity_change, reason, user, note, idempotency_key, request):
-    number = _next_number(ADJUSTMENT_PREFIX)
-    locked = _lock_stock_rows([(product, warehouse)])
+    locked = lock_stock_rows([(product, warehouse)])
     stock = locked[(product.pk, warehouse.pk)]
     new_on_hand = stock.on_hand + quantity_change
     if new_on_hand < stock.reserved:
@@ -411,7 +402,7 @@ def _post_adjustment(*, warehouse, product, quantity_change, reason, user, note,
         InventoryTransaction.Type.ADJUSTMENT_IN if quantity_change > 0 else InventoryTransaction.Type.ADJUSTMENT_OUT
     )
     document = StockAdjustment.objects.create(
-        number=number,
+        number=_next_number(ADJUSTMENT_PREFIX),
         warehouse=warehouse,
         product=product,
         quantity_change=quantity_change,
@@ -453,16 +444,35 @@ def _post_adjustment(*, warehouse, product, quantity_change, reason, user, note,
     return _adjustment_queryset().get(pk=document.pk)
 
 
-def _lock_stock_rows(pairs):
-    ensured = [_ensure_stock(product, warehouse) for product, warehouse in pairs]
-    locked = StockLevel.objects.select_for_update().filter(pk__in=[stock.pk for stock in ensured]).order_by("pk")
+def lock_stock_rows(pairs, *, create=True):
+    """Lock the StockLevel rows for (product, warehouse) pairs, always in primary-key order.
+
+    Every stock write goes through here, so concurrent postings take row locks in the same
+    order and cannot deadlock on each other. Missing rows are created first when create is
+    True, otherwise left out of the result. Returns {(product_id, warehouse_id): stock}.
+    """
+    wanted = {(product.pk, warehouse.pk): (product, warehouse) for product, warehouse in pairs}
+    if not wanted:
+        return {}
+    match = Q()
+    for product_id, warehouse_id in wanted:
+        match |= Q(product_id=product_id, warehouse_id=warehouse_id)
+    ids = {
+        (product_id, warehouse_id): pk
+        for pk, product_id, warehouse_id in StockLevel.objects.filter(match).values_list(
+            "pk", "product_id", "warehouse_id"
+        )
+    }
+    if create:
+        for key, (product, warehouse) in wanted.items():
+            if key not in ids:
+                ids[key] = _create_stock(product, warehouse)
+    locked = StockLevel.objects.select_for_update().filter(pk__in=ids.values()).order_by("pk")
     return {(stock.product_id, stock.warehouse_id): stock for stock in locked}
 
 
-def _ensure_stock(product, warehouse):
-    stock = StockLevel.objects.filter(product=product, warehouse=warehouse).first()
-    if stock is not None:
-        return stock
+def _create_stock(product, warehouse):
+    """Create an empty StockLevel row, or find the one a concurrent request just created."""
     try:
         with transaction.atomic():
             return StockLevel.objects.create(
@@ -470,9 +480,9 @@ def _ensure_stock(product, warehouse):
                 warehouse=warehouse,
                 on_hand=Decimal("0.000"),
                 reserved=Decimal("0.000"),
-            )
+            ).pk
     except IntegrityError:
-        return StockLevel.objects.get(product=product, warehouse=warehouse)
+        return StockLevel.objects.values_list("pk", flat=True).get(product=product, warehouse=warehouse)
 
 
 def _existing_document(queryset, idempotency_key, user):
@@ -490,12 +500,11 @@ def _transfer_queryset():
     return StockTransfer.objects.select_related(
         "source_warehouse",
         "destination_warehouse",
-        "created_by",
     ).prefetch_related("items__product")
 
 
 def _adjustment_queryset():
-    return StockAdjustment.objects.select_related("warehouse", "product", "created_by", "transaction")
+    return StockAdjustment.objects.select_related("warehouse", "product")
 
 
 def allocate_number(prefix):
@@ -515,7 +524,7 @@ def post_stock_increase(
 ):
     """Increase on-hand and write ledger rows. Caller must already be inside transaction.atomic()."""
     ordered = sorted(lines, key=lambda item: item["product"].pk)
-    locked = _lock_stock_rows([(item["product"], warehouse) for item in ordered])
+    locked = lock_stock_rows([(item["product"], warehouse) for item in ordered])
     movements = []
     for item in ordered:
         stock = locked[(item["product"].pk, warehouse.pk)]
@@ -543,7 +552,7 @@ def post_stock_increase(
 def reserve_stock(*, warehouse, lines):
     """Increase reserved when every line fits in available stock. Caller holds transaction.atomic()."""
     ordered = sorted(lines, key=lambda item: item["product"].pk)
-    locked = _lock_stock_rows([(item["product"], warehouse) for item in ordered])
+    locked = lock_stock_rows([(item["product"], warehouse) for item in ordered])
     for item in ordered:
         stock = locked[(item["product"].pk, warehouse.pk)]
         if stock.on_hand - stock.reserved < item["quantity"]:
@@ -621,10 +630,6 @@ def _schedule_document_notification(kind, document_id):
 
 
 def _locked_stock(warehouse, products):
-    product_ids = [product.pk for product in products]
-    return {
-        stock.product_id: stock
-        for stock in StockLevel.objects.select_for_update()
-        .filter(warehouse=warehouse, product_id__in=product_ids)
-        .order_by("pk")
-    }
+    """Lock existing rows for products in warehouse, keyed by product id. Missing rows are omitted."""
+    locked = lock_stock_rows([(product, warehouse) for product in products], create=False)
+    return {product_id: stock for (product_id, _), stock in locked.items()}

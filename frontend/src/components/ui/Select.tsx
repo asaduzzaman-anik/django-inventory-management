@@ -1,4 +1,4 @@
-import { Children, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import { Children, isValidElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, ReactNode, Ref } from "react"
 import { LuCheck, LuChevronDown, LuSearch } from "react-icons/lu"
 
@@ -8,6 +8,8 @@ type SelectProps = ComponentProps<"select"> & {
   searchable?: boolean
   searchPlaceholder?: string
 }
+
+const MAX_RENDERED = 200
 
 type SelectOption = {
   value: string
@@ -64,12 +66,18 @@ export function Select({
   const [domValue, setDomValue] = useState("")
   const [query, setQuery] = useState("")
 
-  const options = readOptions(children)
+  // Parsing is skipped while the children are the same (callers memoize long option lists).
+  const options = useMemo(() => readOptions(children), [children])
   const currentValue = value !== undefined ? String(value) : domValue
   const selectedIndex = options.findIndex((option) => option.value === currentValue)
   const selected = options[selectedIndex] ?? options[0]
   const needle = query.trim().toLowerCase()
-  const visible = needle ? options.filter((option) => option.value !== "" && option.label.toLowerCase().includes(needle)) : options
+  const matches = useMemo(
+    () => (needle ? options.filter((option) => option.value !== "" && option.label.toLowerCase().includes(needle)) : options),
+    [needle, options],
+  )
+  // Long searchable lists render only the first matches; typing narrows them.
+  const visible = searchable && matches.length > MAX_RENDERED ? matches.slice(0, MAX_RENDERED) : matches
 
   // Uncontrolled selects (react-hook-form register) get their value set on the DOM node, so mirror it.
   useLayoutEffect(() => {
@@ -97,7 +105,7 @@ export function Select({
 
   function openList() {
     setQuery("")
-    setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
+    setActiveIndex(selectedIndex >= 0 && (!searchable || selectedIndex < MAX_RENDERED) ? selectedIndex : 0)
     setOpen(true)
   }
 
@@ -252,6 +260,11 @@ export function Select({
                 )
               })}
             </ul>
+            {visible.length < matches.length ? (
+              <p className="px-3 pt-2 text-xs text-gray-500">
+                Showing {visible.length} of {matches.length}. Search to narrow the list.
+              </p>
+            ) : null}
           </div>
         ) : null}
       </div>

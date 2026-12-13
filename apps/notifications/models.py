@@ -29,6 +29,8 @@ class Notification(models.Model):
         ordering = ["-created_at"]
         indexes = [
             models.Index(fields=["recipient", "read_at", "created_at"]),
+            # A user's notification list, newest first.
+            models.Index(fields=["recipient", "-created_at"], name="notif_recipient_created_idx"),
         ]
 
     def __str__(self):

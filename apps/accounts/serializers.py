@@ -2,6 +2,7 @@ from django.contrib.auth.models import Group
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
 from apps.accounts.models import User
 from apps.accounts.roles import ROLE_NAMES, role_name
@@ -54,6 +55,10 @@ class ChangePasswordSerializer(serializers.Serializer):
         user = self.context["request"].user
         user.set_password(self.validated_data["new_password"])
         user.save(update_fields=["password"])
+        # Sign out every other session: refresh tokens are blacklisted here, and older
+        # access tokens fail the password-hash check (SIMPLE_JWT CHECK_REVOKE_TOKEN).
+        for token in OutstandingToken.objects.filter(user=user).exclude(blacklistedtoken__isnull=False):
+            BlacklistedToken.objects.get_or_create(token=token)
         return user
 
 

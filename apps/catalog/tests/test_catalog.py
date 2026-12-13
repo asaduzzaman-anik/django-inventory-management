@@ -217,3 +217,42 @@ def test_product_image_rules(api):
         format="json",
     )
     assert rejected.status_code == 400
+
+
+@pytest.mark.django_db
+def test_duplicate_or_long_barcode_is_a_validation_error(api):
+    login_as(api, "Warehouse Manager", "manager_barcode")
+    category_id = api.post("/api/v1/categories/", {"name": "Tools"}, format="json").json()["id"]
+    payload = {
+        "sku": "BC-1",
+        "name": "Hammer",
+        "category": category_id,
+        "cost_price": "1.00",
+        "selling_price": "2.00",
+        "barcode": "4006381333931",
+    }
+    first = api.post("/api/v1/products/", payload, format="json")
+    assert first.status_code == 201
+
+    duplicate = api.post("/api/v1/products/", {**payload, "sku": "BC-2"}, format="json")
+    assert duplicate.status_code == 400
+    assert "barcode" in duplicate.json()["errors"]
+
+    too_long = api.post("/api/v1/products/", {**payload, "sku": "BC-3", "barcode": "9" * 65}, format="json")
+    assert too_long.status_code == 400
+
+    # Saving a product with its own barcode is not a duplicate.
+    same = api.patch(f"/api/v1/products/{first.json()['id']}/", {"barcode": "4006381333931"}, format="json")
+    assert same.status_code == 200
+
+
+@pytest.mark.django_db
+def test_blank_slug_on_update_is_regenerated(api):
+    login_as(api, "Warehouse Manager", "manager_slug")
+    first = api.post("/api/v1/categories/", {"name": "Paint"}, format="json").json()
+    second = api.post("/api/v1/categories/", {"name": "Glue"}, format="json").json()
+
+    for category in (first, second):
+        response = api.patch(f"/api/v1/categories/{category['id']}/", {"slug": ""}, format="json")
+        assert response.status_code == 200
+        assert response.json()["slug"]

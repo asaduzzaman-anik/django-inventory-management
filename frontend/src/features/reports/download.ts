@@ -15,7 +15,8 @@ export async function downloadReport(name: string, format: "csv" | "xlsx", param
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()
-  URL.revokeObjectURL(url)
+  // Revoking in the same tick can cancel the download in some browsers.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function defaultDateRange() {

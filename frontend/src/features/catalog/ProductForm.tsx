@@ -2,6 +2,7 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import { useState } from "react"
 import { useForm } from "react-hook-form"
 
+import { apiAssetUrl } from "../../api/client.ts"
 import { Button } from "../../components/ui/Button.tsx"
 import { Checkbox } from "../../components/ui/Checkbox.tsx"
 import { Input } from "../../components/ui/Input.tsx"
@@ -108,7 +109,7 @@ export function ProductForm({
       </Select>
       <label className="block text-sm">
         <span className="form-label">Image</span>
-        {imageUrl ? <img src={imageUrl} alt="" className="mt-2 h-24 w-24 rounded object-cover" /> : null}
+        {imageUrl ? <img src={apiAssetUrl(imageUrl)} alt="" className="mt-2 h-24 w-24 rounded object-cover" /> : null}
         <input
           className="form-control-file mt-1.5"
           type="file"

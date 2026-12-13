@@ -11,3 +11,9 @@ media/
 staticfiles/
 *.md
 todo.md
+**/.env
+.env.*
+!.env.example
+db.sqlite3
+dump.rdb
+docs/
