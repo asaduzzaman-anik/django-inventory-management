@@ -1,5 +1,6 @@
+from django.conf import settings
 from rest_framework import status
-from rest_framework.exceptions import AuthenticationFailed, ValidationError
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, ValidationError
 from rest_framework.generics import RetrieveUpdateAPIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -12,6 +13,12 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from apps.accounts.serializers import ChangePasswordSerializer, LoginSerializer, MeSerializer
 from apps.audit.models import AuditLog
 from apps.audit.services import log_audit
+
+
+def reject_demo_user(user):
+    # Everyone shares the demo login, so one visitor must not lock the others out.
+    if settings.DEMO_USERNAME and user.username == settings.DEMO_USERNAME:
+        raise PermissionDenied("The demo account cannot be changed.")
 
 
 class LoginView(TokenObtainPairView):
@@ -78,9 +85,14 @@ class MeView(RetrieveUpdateAPIView):
     def get_object(self):
         return self.request.user
 
+    def perform_update(self, serializer):
+        reject_demo_user(self.request.user)
+        super().perform_update(serializer)
+
 
 class ChangePasswordView(APIView):
     def post(self, request):
+        reject_demo_user(request.user)
         serializer = ChangePasswordSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         user = serializer.save()

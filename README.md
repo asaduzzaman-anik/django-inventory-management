@@ -2,6 +2,10 @@
 
 Portfolio project for multi-warehouse inventory: stock balances, an immutable ledger, purchase and sales workflows, JWT roles, Celery alerts, reports, and a React admin UI.
 
+**Live demo: [inventory-web-p32y.onrender.com](https://inventory-web-p32y.onrender.com/)**. Click **Try the demo** on the sign-in page to open a read-only account with sample warehouses, products, purchase orders and sales.
+
+> It runs on free hosting that sleeps when idle, so the first request can take up to a minute while the API wakes up.
+
 ![Dashboard](docs/screenshots/01-dashboard.png)
 
 ## Screenshots
@@ -100,7 +104,7 @@ python manage.py createsuperuser
 python manage.py seed_demo
 ```
 
-`seed_demo` is **local-only**. It creates demo warehouses (`DEMO-MAIN`, `DEMO-STORE`), products (`DEMO-BOLT`, `DEMO-BOX`), and opening stock. It is safe to re-run.
+`seed_demo` creates sample data: three warehouses, twelve products, opening stock, and purchase and sales orders in every status. Records use `DEMO-` codes and it is safe to re-run. The live demo runs it on start.
 
 Start Redis, then in three terminals from the repo root:
 
@@ -168,12 +172,19 @@ Root `.env` (from `.env.example`):
 | `REDIS_URL` | Django cache (db 1). |
 | `CELERY_BROKER_URL` | Celery broker (db 0). |
 | `JWT_SIGNING_KEY` | Required only with `config.settings.prod`. |
+| `CACHE_BACKEND` | `redis` (default) or `database`. |
+| `CELERY_TASK_ALWAYS_EAGER` | `True` runs Celery tasks inline, with no worker. |
+| `CRON_SECRET` | Turns on `POST /api/v1/cron/<job>/` for an external scheduler. |
+| `DB_SSL_MODE` | e.g. `REQUIRED` for a hosted MySQL. |
+| `CLOUDINARY_URL` | Stores uploads on Cloudinary in place of the local disk. |
+| `DEMO_USERNAME` / `DEMO_PASSWORD` | Shared read-only demo login (see `ensure_demo_user`). It cannot change its password or profile. |
 
 Frontend `frontend/.env`:
 
 | Variable | Notes |
 | --- | --- |
 | `VITE_API_URL` | Default `http://127.0.0.1:8000/api/v1`. |
+| `VITE_DEMO_USERNAME` / `VITE_DEMO_PASSWORD` | Optional. Shows a **Try the demo** button on the sign-in page. |
 
 ## Docker Compose
 
@@ -187,10 +198,24 @@ The committed `.env.docker` uses obvious local passwords for Compose only. Point
 
 ## Deployment
 
-There are two guides:
+The live demo runs entirely on free tiers, defined in [render.yaml](render.yaml):
 
-- [docs/DEPLOY-FREE.md](docs/DEPLOY-FREE.md): free hosting with no payment card, on Render, Aiven MySQL and Cloudinary (`render.yaml`). Scheduled jobs run from GitHub Actions.
-- [docs/DEPLOY-VM.md](docs/DEPLOY-VM.md): the full stack, Celery included, on one VM such as Oracle Cloud's free tier (`docker-compose.prod.yml` with Caddy for HTTPS).
+| Piece | Service | Notes |
+| --- | --- | --- |
+| API | Render web service (Docker) | Gunicorn with `config.settings.prod`; WhiteNoise serves admin static files. [deploy/render/start.sh](deploy/render/start.sh) migrates and seeds on each start. |
+| Frontend | Render static site | Vite build, with all paths rewritten to `index.html` for client-side routing. |
+| Database | Aiven MySQL 8 | Connected over TLS (`DB_SSL_MODE=REQUIRED`). |
+| Media | Cloudinary | Product images, through a small custom storage backend in `apps/common/storage.py`. |
+| Cache | Database cache | `CACHE_BACKEND=database`, since there is no free Redis that stays up. |
+| Background jobs | Run inline | `CELERY_TASK_ALWAYS_EAGER=True` runs alert tasks inside the request. |
+| Scheduled jobs | GitHub Actions | [scheduled-jobs.yml](.github/workflows/scheduled-jobs.yml) calls a secret-protected endpoint (`POST /api/v1/cron/<job>/`) in place of Celery beat. |
+
+To deploy your own copy:
+
+1. Create a free MySQL database on [Aiven](https://aiven.io/) and a free [Cloudinary](https://cloudinary.com/) account.
+2. In Render, choose **New → Blueprint** and pick this repository. Fill in the values it asks for: database credentials, `CLOUDINARY_URL`, the frontend URL for `CORS_ALLOWED_ORIGINS`, the API URL for `VITE_API_URL`, and the first admin account.
+3. Optionally set `DEMO_PASSWORD` on the API and `VITE_DEMO_PASSWORD` on the frontend to the same value. This turns on the sample data and the shared read-only `demo` login.
+4. In the GitHub repository, add the API's `CRON_SECRET` as an Actions secret and its URL as the `API_BASE_URL` Actions variable, so the scheduled jobs run.
 
 ## Production layout
 
@@ -227,6 +252,8 @@ Set `DJANGO_SETTINGS_MODULE=config.settings.prod` in that environment.
 
 ## Demo walkthrough
 
+On the live demo, the read-only account can browse every page below but cannot change data. Run it locally as the superuser to try the write steps.
+
 1. Sign in as the superuser created above.
 2. Open Dashboard — inventory value and warehouse cards should reflect `DEMO-*` stock.
 3. Inventory → Receive more stock, or Purchasing → create a PO, submit, approve, and receive.
@@ -240,9 +267,11 @@ Set `DJANGO_SETTINGS_MODULE=config.settings.prod` in that environment.
 apps/           Django domains (accounts, inventory, purchasing, sales, …)
 config/         settings (dev / prod), WSGI, Celery
 frontend/       Vite React SPA
+deploy/render/  start script for the Render deployment
 docs/           README screenshots
 requirements/   base, dev, prod
 docker-compose.yml
 Dockerfile
+render.yaml
 manage.py
 ```
